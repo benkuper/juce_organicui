@@ -195,6 +195,7 @@ void GenericManagerEditor<T>::resizedInternalHeader(juce::Rectangle<int>& r)
 template<class T>
 void GenericManagerEditor<T>::addPopupMenuItems(juce::PopupMenu* p)
 {
+	if (container == nullptr || !manager->userCanAddItemsManually) return;
 	p->addItem(1001, "Paste (add)");
 
 	if (manager->managerFactory != nullptr) p->addSubMenu("Add...", manager->managerFactory->getMenu(1101));
@@ -205,6 +206,7 @@ void GenericManagerEditor<T>::addPopupMenuItems(juce::PopupMenu* p)
 template<class T>
 void GenericManagerEditor<T>::handleMenuSelectedID(int id)
 {
+	if (container == nullptr || !manager->userCanAddItemsManually) return;
 	if (id > 1000 && id < 2000)
 	{
 		switch (id)
@@ -233,14 +235,16 @@ void GenericManagerEditor<T>::handleMenuSelectedID(int id)
 template<class T>
 void GenericManagerEditor<T>::showMenuAndAddItem(bool isFromAddButton)
 {
+	if (container == nullptr || !manager->userCanAddItemsManually) return;
+	juce::Component::SafePointer<GenericManagerEditor<T>> safeThis(this);
 	if (manager->managerFactory != nullptr)
 	{
-		manager->managerFactory->showCreateMenu([this](T* item)
+		manager->managerFactory->showCreateMenu([safeThis](T* item)
 			{
-				if (item != nullptr)
-				{
-					this->manager->addItemForSelected(item);
-				}
+				std::unique_ptr<T> ownedItem(item);
+				if (safeThis != nullptr && safeThis->container != nullptr
+					&& safeThis->manager->userCanAddItemsManually && ownedItem != nullptr)
+					safeThis->manager->addItemForSelected(ownedItem.release());
 			}
 		);
 	}
@@ -255,12 +259,12 @@ void GenericManagerEditor<T>::showMenuAndAddItem(bool isFromAddButton)
 		juce::PopupMenu p;
 		p.addItem(1, addItemText);
 
-		p.showMenuAsync(juce::PopupMenu::Options(), [this, isFromAddButton](int result)
+		p.showMenuAsync(juce::PopupMenu::Options(), [safeThis, isFromAddButton](int result)
 			{
 				switch (result)
 				{
 				case 1:
-					this->addItemFromMenu(isFromAddButton);
+					if (safeThis != nullptr) safeThis->addItemFromMenu(isFromAddButton);
 					break;
 				}
 			}
@@ -273,6 +277,7 @@ void GenericManagerEditor<T>::showMenuAndAddItem(bool isFromAddButton)
 template<class T>
 T* GenericManagerEditor<T>::addItemFromMenu(bool /*isFromAddButton*/)
 {
+	if (container == nullptr || !manager->userCanAddItemsManually) return nullptr;
 	T* item = manager->addItemForSelected();
 	return item;
 }
