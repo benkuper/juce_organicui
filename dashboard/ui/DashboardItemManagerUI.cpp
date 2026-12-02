@@ -44,7 +44,7 @@ DashboardItemManagerUI::DashboardItemManagerUI(DashboardItemManager* manager) :
 
 DashboardItemManagerUI::~DashboardItemManagerUI()
 {
-	if (!inspectable.wasObjectDeleted()) manager->removeAsyncContainerListener(this);
+	if (inspectable != nullptr && !inspectable->isBeingDestroyed) manager->removeAsyncContainerListener(this);
 	if (DashboardManager::getInstanceWithoutCreating() != nullptr)
 	{
 		DashboardManager::getInstance()->snapping->removeAsyncParameterListener(this);
@@ -167,8 +167,13 @@ void DashboardItemManagerUI::itemDropped(const SourceDetails& details)
 
 void DashboardItemManagerUI::showMenuAndAddItem(bool fromAddButton, Point<int> mousePos)
 {
-	if (!DashboardManager::getInstance()->editMode->boolValue()) return;
-	//BaseManagerViewUI::showMenuAndAddItem(fromAddButton, mousePos);
+	auto* liveManager = dynamic_cast<DashboardItemManager*>(inspectable.get());
+	auto* dashboardManager = DashboardManager::getInstanceWithoutCreating();
+	if (liveManager == nullptr || liveManager->isBeingDestroyed || liveManager->isClearing
+		|| dashboardManager == nullptr || !dashboardManager->editMode->boolValue()) return;
+
+	Component::SafePointer<DashboardItemManagerUI> safeThis(this);
+	WeakReference<ControllableContainer> safeManager(liveManager);
 
 	PopupMenu menu;
 	menu.addItem(-1, "Add Group");
@@ -185,31 +190,48 @@ void DashboardItemManagerUI::showMenuAndAddItem(bool fromAddButton, Point<int> m
 	if (customAddItemsToMenuFunc) customAddItemsToMenuFunc(&menu, -5000);
 	menu.addSeparator();
 
-	manager->managerFactory->buildPopupMenu();
-	menu.addSubMenu("Add Item", manager->managerFactory->getMenu());
+	// All dashboard item managers use this singleton. Don't follow a cached
+	// factory pointer from an editor whose dashboard may have been removed.
+	if (safeThis == nullptr || safeManager == nullptr) return;
+	if (auto* factory = DashboardItemFactory::getInstanceWithoutCreating())
+	{
+		factory->buildPopupMenu();
+		menu.addSubMenu("Add Item", factory->getMenu());
+	}
+	if (safeThis == nullptr || safeManager == nullptr) return;
 
 	menu.addSeparator();
 	menu.addItem(-10, showTools ? "Hide Tools" : "Show Tools");
 
-	menu.showMenuAsync(PopupMenu::Options(), [this, mousePos](int result)
+	menu.showMenuAsync(PopupMenu::Options(), [safeThis, safeManager, mousePos](int result)
 		{
-			if (result == 0) return;
+			auto* target = static_cast<DashboardItemManager*>(safeManager.get());
+			auto* dashboards = DashboardManager::getInstanceWithoutCreating();
+			if (result == 0 || safeThis == nullptr || target == nullptr
+				|| safeThis->inspectable.get() != target || target->isClearing || target->isBeingDestroyed
+				|| dashboards == nullptr || !dashboards->editMode->boolValue()) return;
 
-
-
-			Point<float> p = getViewPos(mousePos);
-			if (result == -1) manager->addItem(new DashboardGroupItem(), p);
-			else if (result == -2) manager->addItem(new DashboardCommentItem(), p);
+			Point<float> p = safeThis->getViewPos(mousePos);
+			std::unique_ptr<DashboardItem> item;
+			if (result == -1) item = std::make_unique<DashboardGroupItem>();
+			else if (result == -2) item = std::make_unique<DashboardCommentItem>();
 #if ORGANICUI_USE_SHAREDTEXTURE
-			else if (result == -3) manager->addItem(new SharedTextureDashboardItem(), p);
+			else if (result == -3) item = std::make_unique<SharedTextureDashboardItem>();
 #endif
-			else if (result == -4) manager->addItem(new DashboardLinkItem(), p);
-			else if (result == -5) manager->addItem(new DashboardIFrameItem(), p);
-			else if (result == -10) setShowTools(!showTools);
-			else if (result < -1000) customHandleMenuResultFunc(result, -5000, this, p);
-			else manager->addItem(manager->managerFactory->createFromMenuResult(result), p);
+			else if (result == -4) item = std::make_unique<DashboardLinkItem>();
+			else if (result == -5) item = std::make_unique<DashboardIFrameItem>();
+			else if (result == -10) safeThis->setShowTools(!safeThis->showTools);
+			else if (result < -1000)
+			{
+				if (customHandleMenuResultFunc)
+					customHandleMenuResultFunc(result, -5000, safeThis.getComponent(), p);
+			}
+			else if (auto* factory = DashboardItemFactory::getInstanceWithoutCreating())
+				item.reset(factory->createFromMenuResult(result));
 
-
+			if (item != nullptr && safeThis != nullptr && safeManager != nullptr
+				&& safeThis->inspectable.get() == target && !target->isClearing && !target->isBeingDestroyed)
+				target->addItem(item.release(), p);
 		}
 	);
 }

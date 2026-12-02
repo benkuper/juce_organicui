@@ -196,6 +196,8 @@ void GenericControllableContainerEditor::setDragAndDropEnabled(bool value)
 
 void GenericControllableContainerEditor::showContextMenu()
 {
+	if (container == nullptr) return;
+	Component::SafePointer<GenericControllableContainerEditor> safeThis(this);
 	PopupMenu p;
 	p.addItem(1, "Toggle childrens");
 	if (container->canBeCopiedAndPasted)
@@ -226,41 +228,43 @@ void GenericControllableContainerEditor::showContextMenu()
 	if (ControllableUI::showOSCControlAddressOption) p.addItem(-1000, "Copy OSC Control Address");
 	if (ControllableUI::showScriptControlAddressOption) p.addItem(-1001, "Copy Script Control Address");
 
-	p.showMenuAsync(PopupMenu::Options(), [this](int result)
+	p.showMenuAsync(PopupMenu::Options(), [safeThis](int result)
 		{
-			if (result != 0)
+			if (safeThis != nullptr && safeThis->container != nullptr && result != 0)
 			{
 				switch (result)
 				{
 				case 1:
-					this->toggleCollapsedChildren();
+					safeThis->toggleCollapsedChildren();
 					break;
 
 				case 2:
-					SystemClipboard::copyTextToClipboard(JSON::toString(this->container->getJSONData()));
+					SystemClipboard::copyTextToClipboard(JSON::toString(safeThis->container->getJSONData()));
 					break;
 
 				case 3:
-					this->container->loadJSONData(JSON::fromString(SystemClipboard::getTextFromClipboard()));
+					safeThis->container->loadJSONData(JSON::fromString(SystemClipboard::getTextFromClipboard()));
 					break;
 
 
 
 				case -1000:
-					SystemClipboard::copyTextToClipboard(this->container->getControlAddress());
+					SystemClipboard::copyTextToClipboard(safeThis->container->getControlAddress());
 					break;
 				case -1001:
-					SystemClipboard::copyTextToClipboard("root" + this->container->getControlAddress().replaceCharacter('/', '.'));
+					SystemClipboard::copyTextToClipboard("root" + safeThis->container->getControlAddress().replaceCharacter('/', '.'));
 					break;
 
 				default:
 					if (result >= 10000)
 					{
-						DashboardManager::getInstance()->items[result - 10000]->itemManager.addItem(this->container->createDashboardItem());
+						if (auto* dashboards = DashboardManager::getInstanceWithoutCreating())
+							if (auto* dashboard = dashboards->items[result - 10000])
+								dashboard->itemManager.addItem(safeThis->container->createDashboardItem());
 					}
 					else
 					{
-						this->handleMenuSelectedID(result);
+						safeThis->handleMenuSelectedID(result);
 					}
 					break;
 				}

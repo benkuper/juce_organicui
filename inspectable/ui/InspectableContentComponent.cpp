@@ -26,7 +26,7 @@ InspectableContentComponent::InspectableContentComponent(Inspectable * _inspecta
 
 InspectableContentComponent::~InspectableContentComponent()
 {
-	if (inspectable != nullptr && !inspectable.wasObjectDeleted())
+	if (inspectable != nullptr && !inspectable->isBeingDestroyed)
 	{
 		inspectable->removeAsyncInspectableListener(this);
 		inspectable->setSelected(false);

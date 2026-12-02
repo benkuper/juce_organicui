@@ -96,3 +96,11 @@ void DashboardManagerView::itemRemoved(Dashboard * d)
 {
 	if (currentDashboard != nullptr && currentDashboard == d) setCurrentDashboard(nullptr);
 }
+
+void DashboardManagerView::itemsRemoved(Array<Dashboard*> removed)
+{
+	// Bulk removal suppresses itemRemoved. Drop the canvas before its
+	// DashboardItemManager is destroyed, just as for single removal.
+	if (currentDashboard != nullptr && removed.contains(currentDashboard))
+		setCurrentDashboard(nullptr);
+}

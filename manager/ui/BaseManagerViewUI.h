@@ -176,7 +176,9 @@ BaseManagerViewUI<M, T, U>::~BaseManagerViewUI()
 template<class M, class T, class U>
 void BaseManagerViewUI<M, T, U>::mouseDown(const juce::MouseEvent& e)
 {
+	juce::Component::SafePointer<BaseManagerViewUI<M, T, U>> safeThis(this);
 	BaseManagerUI<M, T, U>::mouseDown(e);
+	if (safeThis == nullptr || this->inspectable == nullptr || this->inspectable->isBeingDestroyed) return;
 	if (canNavigate && ((e.mods.isLeftButtonDown() && e.mods.isAltDown()) || e.mods.isMiddleButtonDown()))
 	{
 		this->setMouseCursor(juce::MouseCursor::UpDownLeftRightResizeCursor);

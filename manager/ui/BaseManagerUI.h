@@ -335,7 +335,7 @@ BaseManagerUI<M, T, U>::BaseManagerUI(const juce::String& contentName, M* _manag
 template<class M, class T, class U>
 BaseManagerUI<M, T, U>::~BaseManagerUI()
 {
-	if (!inspectable.wasObjectDeleted())
+	if (inspectable != nullptr && !inspectable->isBeingDestroyed)
 	{
 		this->manager->removeBaseManagerListener(this);
 		this->manager->removeAsyncManagerListener(this);
@@ -443,7 +443,9 @@ void BaseManagerUI<M, T, U>::addControllableTool(ControllableUI* c)
 template<class M, class T, class U>
 void BaseManagerUI<M, T, U>::mouseDown(const juce::MouseEvent& e)
 {
+	juce::Component::SafePointer<BaseManagerUI<M, T, U>> safeThis(this);
 	InspectableContentComponent::mouseDown(e);
+	if (safeThis == nullptr || inspectable == nullptr || inspectable->isBeingDestroyed) return;
 
 	if (e.eventComponent == this)
 	{
@@ -1327,8 +1329,8 @@ void BaseManagerUI<M, T, U>::textEditorReturnKeyPressed(juce::TextEditor& e)
 template<class M, class T, class U>
 void BaseManagerUI<M, T, U>::inspectableDestroyed(Inspectable*)
 {
-	if (manager != nullptr && !manager->isClearing)
-		static_cast<BaseManager<T>*>(manager)->removeBaseManagerListener(this);
+	// Inspectable is a base of the model. The manager and its listener list
+	// have already been destroyed by the time this notification is sent.
 }
 
 template<class M, class T, class U>
