@@ -125,7 +125,11 @@ public:
 		virtual void inspectableDestroyed(Inspectable *) {};
 	};
 
-	DECLARE_INSPECTACLE_CRITICAL_LISTENER(Inspectable, inspectable);
+	juce::ListenerList<InspectableListener, juce::Array<InspectableListener*, juce::CriticalSection>> inspectableListeners;
+	void addInspectableListener(InspectableListener* listener) { if (!isBeingDestroyed) inspectableListeners.add(listener); }
+	// A derived destructor may set isBeingDestroyed before destroying its
+	// listeners. They still need to unregister before ~Inspectable notifies.
+	void removeInspectableListener(InspectableListener* listener) { inspectableListeners.remove(listener); }
 	DECLARE_ASYNC_EVENT(Inspectable, Inspectable, inspectable, ENUM_LIST(SELECTION_CHANGED, PRESELECTION_CHANGED, HIGHLIGHT_CHANGED), EVENT_INSPECTABLE_CHECK)
 	
 	juce::WeakReference<Inspectable>::Master masterReference;
