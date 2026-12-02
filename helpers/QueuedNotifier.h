@@ -51,14 +51,11 @@ public:
     bool dropMessageOnOverflow;
 
     virtual ~QueuedNotifier() {
-        isBeingDestroyed.store(true, std::memory_order_release);
+        lifetime->store(false, std::memory_order_release);
         cancelPendingUpdate();
-        const typename QueueLock::ScopedLockType lock(queueLock);
         listeners.clear();
         lastListeners.clear();
-        messageQueue.clear();
-        coalescedMessage.reset();
-        fifo.reset();
+        clearQueue();
         //cancelPendingUpdate();
     }
 
@@ -76,7 +73,7 @@ public:
         if (msg == nullptr)
             return;
 
-        if (isBeingDestroyed.load(std::memory_order_acquire))
+        if (!lifetime->load(std::memory_order_acquire))
         {
             delete msg;
             return;
@@ -91,7 +88,14 @@ public:
             forceSendNow |= mm->isThisTheMessageThread();
 
         if(forceSendNow){
+            // A synchronous listener can delete the notifier's owner.
+            const auto stillAlive = lifetime;
             listeners.call(&Listener::newMessage,*msg);
+            if (!stillAlive->load(std::memory_order_acquire))
+            {
+                delete msg;
+                return;
+            }
             if (deferCoalesced && lastListeners.size() > 0)
             {
                 {
@@ -115,7 +119,7 @@ public:
 
         for (;;)
         {
-            if (isBeingDestroyed.load(std::memory_order_acquire))
+            if (!lifetime->load(std::memory_order_acquire))
             {
                 delete msg;
                 return;
@@ -155,7 +159,7 @@ public:
     // allow to stack all values or get oly last updated value
     void addListener(Listener* newListener) 
     {
-		if (isBeingDestroyed.load(std::memory_order_acquire))
+		if (!lifetime->load(std::memory_order_acquire))
 			return;
         
         listeners.add(newListener); 
@@ -163,7 +167,7 @@ public:
 
     void addAsyncCoalescedListener(Listener* newListener) 
     {
-		if (isBeingDestroyed.load(std::memory_order_acquire))
+		if (!lifetime->load(std::memory_order_acquire))
 			return;
 		
         lastListeners.add(newListener);
@@ -171,7 +175,7 @@ public:
 
     void removeListener(Listener* listener) 
     { 
-        if (isBeingDestroyed.load(std::memory_order_acquire))
+        if (!lifetime->load(std::memory_order_acquire))
 			return;
         
         listeners.remove(listener);
@@ -190,7 +194,8 @@ private:
 
     void handleAsyncUpdate() override
     {
-        if (isBeingDestroyed.load(std::memory_order_acquire))
+        const auto stillAlive = lifetime;
+        if (!stillAlive->load(std::memory_order_acquire))
             return;
 
         // Take ownership of ready messages before releasing queueLock. Once
@@ -256,7 +261,10 @@ private:
         }
 
         for (auto* message : messagesToDeliver)
+        {
             listeners.call(&Listener::newMessage,*message);
+            if (!stillAlive->load(std::memory_order_acquire)) return;
+        }
 
         if (deferredMessage != nullptr)
             lastListeners.call(&Listener::newMessage,*deferredMessage);
@@ -273,7 +281,7 @@ private:
     juce::OwnedArray<MessageClass,CriticalSectionToUse> messageQueue;
     QueueLock queueLock;
     std::unique_ptr<MessageClass> coalescedMessage;
-    std::atomic<bool> isBeingDestroyed { false };
+    const std::shared_ptr<std::atomic<bool>> lifetime = std::make_shared<std::atomic<bool>>(true);
 
     using ThreadSafeListenerArray = juce::Array<Listener*, CriticalSectionToUse>;
     juce::ListenerList<Listener, ThreadSafeListenerArray> listeners;

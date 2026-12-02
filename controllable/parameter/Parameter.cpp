@@ -15,12 +15,6 @@ using namespace juce;
 
 namespace
 {
-struct ParameterBailOutChecker
-{
-	WeakReference<Parameter> parameter;
-	bool shouldBailOut() const { return parameter == nullptr || parameter->isBeingDestroyed; }
-};
-
 // Preserve every captured value and its ordering, but do not post one OS
 // message per animated parameter/tick. Short batches leave time for input,
 // paint and timer messages even while interpolation is producing more values.
@@ -113,6 +107,13 @@ Parameter::Parameter(const Type& type, const String& niceName, const String& des
 Parameter::~Parameter()
 {
 	isBeingDestroyed = true;
+	{
+		// Invalidate queued delivery and wait for an in-flight notification on
+		// another thread before destroying the embedded notifier and listeners.
+		// The lock is recursive because a listener may delete its own source.
+		const ScopedLock lock(notificationState->lock);
+		notificationState->owner = nullptr;
+	}
 
 	if (referenceTarget != nullptr) referenceTarget->removeParameterListener(this); //avoid reassigning on deletion
 	setReferenceParameter(nullptr);
@@ -171,10 +172,7 @@ void Parameter::setControlMode(ControlMode _mode)
 
 	}
 
-	WeakReference<Parameter> safeThis(this);
-	parameterListeners.callChecked(ParameterBailOutChecker{ safeThis }, &ParameterListener::parameterControlModeChanged, this);
-	if (auto* p = safeThis.get(); p != nullptr && !p->isBeingDestroyed)
-		p->queuedNotifier.addMessage(new ParameterEvent(ParameterEvent::CONTROLMODE_CHANGED, p));
+	deliverNotification(notificationState, ParameterEvent::CONTROLMODE_CHANGED);
 }
 
 void Parameter::setControlExpression(const String& e)
@@ -707,86 +705,70 @@ String Parameter::stringValue() {
 	return "[" + s + "]";
 }
 
-void Parameter::notifyValueChanged() {
+void Parameter::deliverNotification(const std::shared_ptr<NotificationState>& sharedState, ParameterEvent::Type type, const var& value)
+{
+	// Copy before invoking listeners. A callback can destroy the Parameter,
+	// including the shared_ptr member through which we were called.
+	const auto state = sharedState;
+	const ScopedLock lock(state->lock);
+	struct BailOut
+	{
+		const NotificationState& state;
+		bool shouldBailOut() const { return state.owner == nullptr || state.owner->isBeingDestroyed; }
+	};
+	const BailOut bailOut{ *state };
+	if (bailOut.shouldBailOut()) return;
 
-	//if(isNotifyingChange) return; //not sure about this, it may cause unsynced value changes
-	//isNotifyingChange = true;
+	auto* parameter = state->owner;
+	switch (type)
+	{
+	case ParameterEvent::VALUE_CHANGED:
+		parameter->parameterListeners.callChecked(bailOut, &ParameterListener::parameterValueChangedWithValue, parameter, value);
+		break;
+	case ParameterEvent::BOUNDS_CHANGED:
+		parameter->parameterListeners.callChecked(bailOut, &ParameterListener::parameterRangeChanged, parameter);
+		break;
+	case ParameterEvent::CONTROLMODE_CHANGED:
+		parameter->parameterListeners.callChecked(bailOut, &ParameterListener::parameterControlModeChanged, parameter);
+		break;
+	default:
+		break;
+	}
 
-	const auto notificationLock = notifyLock;
-	GenericScopedTryLock lock(*notificationLock);
+	if (!bailOut.shouldBailOut())
+		parameter->queuedNotifier.addMessage(new ParameterEvent(type, parameter, value), false, type == ParameterEvent::VALUE_CHANGED);
+}
 
-	if (!lock.isLocked()) return;
-
+void Parameter::notifyValueChanged()
+{
+	const auto state = notificationState;
 	auto* mm = MessageManager::getInstanceWithoutCreating();
-	if (mm != nullptr && mm->hasStopMessageBeenSent()) return;
+	if (isBeingDestroyed || (mm != nullptr && mm->hasStopMessageBeenSent())) return;
 
 	if (mm != nullptr && !mm->isThisTheMessageThread())
 	{
-		WeakReference<Parameter> safeThis(this);
+		// Taking the delivery lock here would either stall realtime producers
+		// or drop their values whenever a message-thread listener is running.
+		GenericScopedTryLock lock(state->postLock);
+		if (!lock.isLocked()) return;
 		const auto valueCopy = getValue();
-
-		getParameterValueDispatcher()->post([safeThis, valueCopy]()
-			{
-				auto* p = safeThis.get();
-				if (p == nullptr || p->isBeingDestroyed) return;
-
-				p->parameterListeners.callChecked(ParameterBailOutChecker{ safeThis }, &ParameterListener::parameterValueChangedWithValue, p, valueCopy);
-
-				auto* pAfterListeners = safeThis.get();
-				if (pAfterListeners == nullptr || pAfterListeners->isBeingDestroyed) return;
-
-				pAfterListeners->queuedNotifier.addMessage(new ParameterEvent(ParameterEvent::VALUE_CHANGED, pAfterListeners, valueCopy), false, true);
-			});
-
-		return;
-	}
-
-	WeakReference<Parameter> safeThis(this);
-	const auto valueCopy = getValue();
-	parameterListeners.callChecked(ParameterBailOutChecker{ safeThis }, &ParameterListener::parameterValueChangedWithValue, this, valueCopy);
-	if (auto* p = safeThis.get(); p != nullptr && !p->isBeingDestroyed)
-		p->queuedNotifier.addMessage(new ParameterEvent(ParameterEvent::VALUE_CHANGED, p, valueCopy), false, true);
-	//isNotifyingChange = false;
-}
-
-void Parameter::notifyRangeChanged() 
-{
-	const auto arr = getRange();
-
-	if (auto* mm = MessageManager::getInstanceWithoutCreating(); mm != nullptr && !mm->isThisTheMessageThread())
-	{
-		WeakReference<Parameter> safeThis(this);
-		const auto safeRange = arr.clone();
-
-		MessageManager::callAsync(
-			[safeThis, safeRange]()
-			{
-				auto* p = safeThis.get();
-				if (p == nullptr || p->isBeingDestroyed)
-				{
-					return;
-				}
-
-				p->parameterListeners.callChecked(ParameterBailOutChecker{ safeThis }, &ParameterListener::parameterRangeChanged, p);
-
-				auto* pAfterListeners = safeThis.get();
-				if (pAfterListeners == nullptr || pAfterListeners->isBeingDestroyed)
-				{
-					return;
-				}
-
-				pAfterListeners->queuedNotifier.addMessage(new ParameterEvent(ParameterEvent::BOUNDS_CHANGED, pAfterListeners, safeRange));
-			});
+		getParameterValueDispatcher()->post([state, valueCopy] { deliverNotification(state, ParameterEvent::VALUE_CHANGED, valueCopy); });
 	}
 	else
+		deliverNotification(state, ParameterEvent::VALUE_CHANGED, getValue());
+}
+
+void Parameter::notifyRangeChanged()
+{
+	const auto state = notificationState;
+	const auto range = getRange();
+	if (auto* mm = MessageManager::getInstanceWithoutCreating(); mm != nullptr && !mm->isThisTheMessageThread())
 	{
-		WeakReference<Parameter> safeThis(this);
-		parameterListeners.callChecked(ParameterBailOutChecker{ safeThis }, &ParameterListener::parameterRangeChanged, this);
-		if (auto* p = safeThis.get(); p != nullptr && !p->isBeingDestroyed)
-		{
-			p->queuedNotifier.addMessage(new ParameterEvent(ParameterEvent::BOUNDS_CHANGED, p, arr));
-		}
+		const auto safeRange = range.clone();
+		MessageManager::callAsync([state, safeRange] { deliverNotification(state, ParameterEvent::BOUNDS_CHANGED, safeRange); });
 	}
+	else
+		deliverNotification(state, ParameterEvent::BOUNDS_CHANGED, range);
 }
 
 void Parameter::expressionValueChanged(ScriptExpression*)
@@ -796,9 +778,7 @@ void Parameter::expressionValueChanged(ScriptExpression*)
 
 void Parameter::expressionStateChanged(ScriptExpression*)
 {
-	WeakReference<Parameter> safeThis(this);
-	if (auto* p = safeThis.get(); p != nullptr && !p->isBeingDestroyed)
-		p->queuedNotifier.addMessage(new ParameterEvent(ParameterEvent::EXPRESSION_STATE_CHANGED, p));
+	deliverNotification(notificationState, ParameterEvent::EXPRESSION_STATE_CHANGED);
 }
 
 void Parameter::parameterValueChangedWithValue(Parameter* p, const var& value)

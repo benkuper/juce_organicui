@@ -100,9 +100,6 @@ public:
 
 	bool isNotifyingChange;
 
-	// A listener may delete this parameter while a notification is in flight.
-	std::shared_ptr<juce::CriticalSection> notifyLock = std::make_shared<juce::CriticalSection>();
-
 	virtual void setEnabled(bool value, bool silentSet = false, bool force = false) override;
 
 	void setControlMode(ControlMode _mode);
@@ -184,7 +181,7 @@ public:
 
 	juce::String getScriptTargetString() override;
 
-	DECLARE_INSPECTACLE_LISTENER(Parameter, parameter);
+	DECLARE_INSPECTACLE_CRITICAL_LISTENER(Parameter, parameter);
 
 	// ASYNC
 	class  ParameterEvent
@@ -327,6 +324,17 @@ public:
 	};
 
 private:
+	struct NotificationState
+	{
+		explicit NotificationState(Parameter* parameter) : owner(parameter) {}
+		juce::CriticalSection lock;
+		juce::CriticalSection postLock;
+		Parameter* owner; // Only accessed under lock.
+	};
+
+	const std::shared_ptr<NotificationState> notificationState = std::make_shared<NotificationState>(this);
+	static void deliverNotification(const std::shared_ptr<NotificationState>&, ParameterEvent::Type, const juce::var& value = {});
+
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Parameter)
 
 };
