@@ -823,12 +823,25 @@ bool ControllableContainer::containsContainer(ControllableContainer* cc, int max
 
 void ControllableContainer::dispatchFeedback(Controllable* c)
 {
-	if (isClearing || isBeingDestroyed) return;
+	if (c == nullptr || c->isBeingDestroyed || isClearing || isBeingDestroyed) return;
 
-	controllableContainerListeners.call(&ControllableContainerListener::controllableFeedbackUpdate, this, c);
+	struct BailOut
+	{
+		WeakReference<ControllableContainer> container;
+		WeakReference<Controllable> control;
+		bool shouldBailOut() const
+		{
+			return container == nullptr || container->isBeingDestroyed || container->isClearing
+				|| control == nullptr || control->isBeingDestroyed;
+		}
+	};
+	const BailOut bailOut{ this, c };
+	controllableContainerListeners.callChecked(bailOut, &ControllableContainerListener::controllableFeedbackUpdate, this, c);
+	if (bailOut.shouldBailOut()) return;
 	queuedNotifier.addMessage(new ContainerAsyncEvent(ContainerAsyncEvent::ControllableFeedbackUpdate, this, c));
+	if (bailOut.shouldBailOut()) return;
 
-	if (parentContainer != nullptr) { parentContainer->dispatchFeedback(c); }
+	if (auto* parent = parentContainer.get()) parent->dispatchFeedback(c);
 }
 
 void ControllableContainer::dispatchState(Controllable* c)
@@ -852,11 +865,15 @@ void ControllableContainer::controllableStateChanged(Controllable* c)
 
 void ControllableContainer::parameterValueChanged(Parameter* p)
 {
-	if (isClearing || isBeingDestroyed) return;
+	if (p == nullptr || p->isBeingDestroyed || isClearing || isBeingDestroyed) return;
 	if (p->parentContainer == this)
 	{
+		WeakReference<ControllableContainer> safeThis(this);
+		WeakReference<Parameter> safeParameter(p);
 		onContainerParameterChanged(p);
-		dispatchFeedback(p);
+		if (auto* container = safeThis.get(); container != nullptr)
+			if (auto* parameter = safeParameter.get(); parameter != nullptr && parameter->parentContainer == container)
+				container->dispatchFeedback(parameter);
 	}
 	else
 	{
