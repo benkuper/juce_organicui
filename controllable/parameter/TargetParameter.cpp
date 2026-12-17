@@ -156,6 +156,17 @@ void TargetParameter::setValueFromTarget(ControllableContainer* cc, bool addToUn
 		}
 
 		newValue = cc->getControlAddress(rootContainer);
+
+		// A reloaded project already stores this address. Picking the container
+		// again looks like no change, so the target pointer stayed empty and
+		// the UI kept showing a broken link.
+		if (stringValue() == newValue
+			&& (targetContainer == nullptr || targetContainer.wasObjectDeleted() || targetContainer.get() != cc))
+		{
+			if (setRelatedSelected) setValueForSelected(newValue, false, true);
+			else setValue(newValue, false, true);
+			return;
+		}
 	}
 	else manuallySettingNull = true;
 
@@ -176,7 +187,11 @@ void TargetParameter::setValueFromTarget(ControllableContainer* cc, bool addToUn
 void TargetParameter::setValueInternal(var& newVal)
 {
 	StringParameter::setValueInternal(newVal);
-	if (newVal.toString().isNotEmpty())
+
+	// The chooser can offer a container before this parameter has a root.
+	// Looking the address up on a missing root crashes in the container lock.
+	const bool hasRoot = rootContainer != nullptr && !rootContainer.wasObjectDeleted();
+	if (newVal.toString().isNotEmpty() && hasRoot)
 	{
 		if (targetType == CONTAINER)
 		{
